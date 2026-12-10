@@ -268,7 +268,7 @@ Step `check`, the end-to-end test of the installed launchers. It is the only che
 Step `clean`. It frees the intermediate build files (about 5 GB) once their results are installed. It runs automatically after a complete successful build; see `full_run` in [`build.sh`](build.sh).
 
 - **Key function:** `step_clean`:
-  - deletes `build/wine-tools`, `build/wine-x86_64`, `build/src` (unpacked dependency sources and the MoltenVK clone), `build/check-prefix` and `build/*.out`;
+  - deletes `build/wine-tools`, `build/wine-x86_64`, `build/src` (unpacked dependency sources and the MoltenVK clone), and `build/check-prefix`. Other files in `build/`, such as a captured console log, are left alone;
   - deletes `external/AArchX/src/*.o` and `*.d`;
   - clears the `wine-tools`, `wine-configure` and `wine-build` stamps.
 - **Keeps:** `build/logs`, the `dep-*` stamps (deps live installed in `$MAW_PREFIX/deps` and need no tree), the installed Wine and AArchX, and the `ocerz` binary in `external/AArchX`.
@@ -468,10 +468,9 @@ Verified on 2026-12-10: macOS 27.2.1 on an 8-core Apple silicon Mac, Xcode SDK 2
   - the smoke test prints `wine-11.16`;
   - in `check`, a new prefix boots, 64-bit `cmd /c ver` prints "Microsoft Windows 10.0.19045", and 32-bit `syswow64\cmd.exe` runs;
   - no `ocerz` processes are left afterwards.
+- A plain `./build.sh` (default `AARCHX_HOME=~/.aarchx`, no app) exits 0. It installs `~/.aarchx/ocerz` and adds the PATH line to `~/.zprofile`, so a new login shell resolves `wine` to `~/.macos-arm-wine/bin/wine` and prints `wine-11.16`. `check` passes, and the automatic `clean` shrinks `build/` from about 5 GB to 40 MB (logs and stamps).
 - **Not yet run:**
-  - a single uninterrupted `./build.sh` with the default `AARCHX_HOME=~/.aarchx`, which also covers the PATH line;
   - `--with-app` (AArchX.app);
-  - the automatic `clean` at the end of a full run (`step_clean` was only tested on a scratch build dir);
   - `./build.sh uninstall`;
   - `--link-homebrew`;
   - a Vulkan program or an HTTPS client under `ocerz`.
@@ -485,7 +484,7 @@ Verified on 2026-12-10: macOS 27.2.1 on an 8-core Apple silicon Mac, Xcode SDK 2
 
 ### Near-Term Priorities
 
-1. Run the full default `./build.sh` (real `~/.aarchx`, PATH line) and `./build.sh uninstall`, and record the results above.
+1. Run `./build.sh uninstall` and record the result above.
 2. Exercise a Vulkan program and an HTTPS client under `ocerz`.
 3. Report the `pipe2` and `reserve_area` incompatibilities to AArchX upstream. Once fixed there, re-test newer Wine and drop the pin or the `ac_cv_func_pipe2=no` workaround.
 

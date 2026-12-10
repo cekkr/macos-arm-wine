@@ -17,7 +17,6 @@ step_clean() {
     before=$(du -sh "$MAW_BUILD_DIR" 2>/dev/null | awk '{print $1}')
     rm -rf "$MAW_BUILD_DIR/wine-tools" "$MAW_BUILD_DIR/wine-x86_64" \
         "$MAW_BUILD_DIR/src" "$MAW_BUILD_DIR/check-prefix" "$MAW_BUILD_DIR/probe"
-    rm -f "$MAW_BUILD_DIR"/*.out
     maw_stamp_clear wine-tools
     maw_stamp_clear wine-configure
     maw_stamp_clear wine-build

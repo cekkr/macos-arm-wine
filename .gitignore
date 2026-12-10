@@ -1,0 +1,3 @@
+# Build tree of build.sh (sources, logs, stamps, Wine/AArchX objects)
+/build/
+.DS_Store

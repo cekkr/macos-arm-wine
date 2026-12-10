@@ -1,0 +1,6 @@
+[submodule "external/AArchX"]
+	path = external/AArchX
+	url = https://github.com/mont127/AArchX.git
+[submodule "external/wine"]
+	path = external/wine
+	url = https://github.com/wine-mirror/wine.git

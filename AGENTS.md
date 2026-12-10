@@ -37,7 +37,7 @@ There are no nested `AGENTS.md` files. The submodules carry their own contributo
   - Never commit edits inside `external/*`, and never move a submodule pointer to a local commit. The submodules stay pinned to upstream commits, and the build applies the patches to their working trees.
   - `maw_apply_patches` in [`src/lib/common.sh`](src/lib/common.sh) applies them at the start of `wine-build` and `aarchx-build`, so a step run alone never compiles unpatched code. It skips a patch that `git apply --reverse --check` shows is already applied, and fails the build on one that does not apply. It keeps a copy of every applied patch in `build/patches-applied/<name>/`; when a patch was edited or removed since, it reverses all recorded patches (newest first) and applies the current set again.
   - The `wine-build` stamp is keyed to the Wine commit plus `maw_patch_key wine`, so a patch change reruns `make`, incrementally. The `wine-tools` and `wine-configure` stamps stay keyed to the commit alone: a patch change neither wipes the tree nor reconfigures. AArchX has no stamp; its `make` is incremental.
-  - A patched submodule shows as modified in `git status`. That is expected; never commit it. If `build/patches-applied` is lost while a patch that has since been removed is still applied, `git -C external/<name> checkout -- <files>` restores the files the patch touched.
+  - `.gitmodules` sets `ignore = dirty` on `external/wine`, so a patched Wine tree does not show in `git status`; use `git -C external/wine status` to see its working tree. A patched `external/AArchX` still shows as modified. Either way that is expected; never commit it. If `build/patches-applied` is lost while a patch that has since been removed is still applied, `git -C external/<name> checkout -- <files>` restores the files the patch touched.
   - Each patch gets a line in "Critical Implementation Contracts" and in `README.md` ("Patches").
   - On a submodule bump, re-check every patch: drop it if upstream fixed the bug, refresh it if it no longer applies.
 - **Bumping a submodule is a deliberate change.** Use `git -C external/<name> fetch && git -C external/<name> checkout <rev>`, then `git add external/<name>`.
@@ -333,7 +333,7 @@ Local fixes to the submodules, as `git format-patch` files: `patches/wine/` and 
 
 ### [`.gitmodules`](.gitmodules)
 
-Declares `external/AArchX` (`https://github.com/mont127/AArchX.git`) and `external/wine` (`https://github.com/wine-mirror/wine.git`). The pinned commits are recorded in the superproject index (`git submodule status`).
+Declares `external/AArchX` (`https://github.com/mont127/AArchX.git`) and `external/wine` (`https://github.com/wine-mirror/wine.git`). The pinned commits are recorded in the superproject index (`git submodule status`). `external/wine` has `ignore = dirty`: the applied `patches/wine` edits stay out of `git status`, while a moved submodule pointer still shows.
 
 ### [`external/wine`](external/wine)
 
@@ -525,7 +525,7 @@ Verified on 2026-12-10: macOS 27.2.1 on an 8-core Apple silicon Mac, Xcode SDK 2
 ## Task Start and Handoff Checklist
 
 1. Read this file, then the owning `src/steps/*.sh` file and the upstream file it cites.
-2. Check `git status` and `git submodule status`. Never commit changes inside `external/*`.
+2. Check `git status` and `git submodule status` (plus `git -C external/wine status`, which `ignore = dirty` hides from the first). Never commit changes inside `external/*`.
 3. Check the change against the principles: x86_64-only run-time dependencies, everything under `ocerz`, AArchX's layout, and no deletion of user data.
 4. Edit the scripts, keeping bash 3.2 compatibility and running each `maw_x86_env` in a subshell.
 5. Run `shellcheck -x build.sh src/*.sh src/*/*.sh`, plus the affected step(s) with `--force`. Read `build/logs/*.log` on failure.

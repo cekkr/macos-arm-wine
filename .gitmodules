@@ -4,3 +4,4 @@
 [submodule "external/wine"]
 	path = external/wine
 	url = https://github.com/wine-mirror/wine.git
+	ignore = dirty

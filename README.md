@@ -73,7 +73,8 @@ wine reg add 'HKCU\Software\Wine\AppDefaults\gta_sa.exe\X11 Driver' /v EmulateMo
 Wine and AArchX are pinned to upstream commits and never edited in place. Local
 fixes are patch files in `patches/wine/` and `patches/AArchX/`, which
 `wine-build` and `aarchx-build` apply to the submodules' working trees before
-compiling (so `git status` shows the submodules as modified). Adding, editing or
+compiling. `git status` does not list the patched Wine tree, because
+`.gitmodules` sets `ignore = dirty` for it; a patched AArchX shows as modified. Adding, editing or
 removing a patch takes effect on the next build. Current patches:
 
 - `patches/wine/0001-wined3d-recreate-spirv-shader-data-after-reset.patch`: fixes a

@@ -4,7 +4,7 @@
 # x86_64 -> arm64 translator on Apple silicon.
 #
 #   ./build.sh                 every step: prereqs deps aarchx-build wine-build
-#                              aarchx-install wine-install integrate check
+#                              aarchx-install wine-install integrate check, then clean
 #   ./build.sh wine-build      only the named step(s), in the order given
 #   ./build.sh uninstall       remove what was installed (see --with-aarchx)
 #   ./build.sh --help
@@ -25,14 +25,16 @@ Usage: ./build.sh [options] [step...]
 Steps (default: all of them, in this order):
   prereqs         check the Mac, init submodules, brew-install build tools
   deps            build x86_64 freetype, gnutls (+gmp, nettle, libtasn1), MoltenVK into PREFIX/deps
-  aarchx-build    build ocerz (+ native-mode API databases, AArchX.app)
+  aarchx-build    build ocerz (+ native-mode API databases; AArchX.app with --with-app)
   wine-build      build Wine's arm64 tools, then Wine for x86_64 (i386+x86_64 PE)
-  aarchx-install  install ocerz into AARCHX_HOME and AArchX.app into ~/Applications
+  aarchx-install  install ocerz into AARCHX_HOME (+ AArchX.app into ~/Applications with --with-app)
   wine-install    install Wine into PREFIX/wine
   integrate       install wine/winecfg/... launchers into PREFIX/bin, PATH line, smoke test
   check           boot a throwaway prefix in BUILD_DIR and run 64- and 32-bit cmd.exe
+  clean           delete intermediate build files (objects, Wine build trees, unpacked sources);
+                  runs by itself after a complete successful build unless --keep-build
   uninstall       remove PREFIX, the PATH line and (with --with-aarchx) AArchX
-  all             every step except uninstall
+  all             every step except clean and uninstall (then auto-clean)
 
 Options:
   --prefix DIR          install root (default: \$HOME/.macos-arm-wine)
@@ -42,12 +44,14 @@ Options:
   -j, --jobs N          parallel jobs (default: CPU count)
   --build-only          run prereqs deps aarchx-build wine-build (deps still go to PREFIX/deps)
   --force               ignore stamps and redo finished work
+  --keep-build          keep intermediate build files after a complete build (faster rebuilds)
   --verbose             stream build output (always logged to BUILD_DIR/logs)
   --no-gnutls           build Wine without TLS (no HTTPS in Windows programs)
   --no-moltenvk         build Wine without Vulkan (no Vulkan -> Metal)
   --no-apis             skip AArchX native-mode API databases (-native mode won't work)
-  --no-app              do not build/install AArchX.app
-  --no-modify-path      do not touch ~/.zprofile / ~/.bash_profile
+  --with-app            also build/install AArchX.app, AArchX's optional GUI (not needed by Wine)
+  --no-app              do not build/install AArchX.app (default)
+  --no-modify-path      do not add the Wine launchers and ocerz to PATH in ~/.zprofile / ~/.bash_profile
   --link-homebrew       symlink the x86_64 wine into Homebrew's bin so AArchX.app lists it
   --with-aarchx         with uninstall: remove AArchX and AArchX.app too
   -h, --help            this text
@@ -57,6 +61,8 @@ EOF
 }
 
 steps=""
+full_run=0
+keep_build=0
 # shellcheck disable=SC2034 # MAW_UNINSTALL_AARCHX is read by src/steps/uninstall.sh
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -73,23 +79,25 @@ while [ $# -gt 0 ]; do
         --jobs=*) MAW_JOBS=${1#*=} ;;
         --build-only) steps="$steps prereqs deps aarchx-build wine-build" ;;
         --force) MAW_FORCE=1 ;;
+        --keep-build) keep_build=1 ;;
         --verbose) MAW_VERBOSE=1 ;;
         --no-gnutls) MAW_WITH_GNUTLS=0 ;;
         --no-moltenvk) MAW_WITH_MOLTENVK=0 ;;
         --no-apis) MAW_WITH_APIS=0 ;;
+        --with-app) MAW_INSTALL_APP=1 ;;
         --no-app) MAW_INSTALL_APP=0 ;;
         --no-modify-path) MAW_MODIFY_PATH=0 ;;
         --link-homebrew) MAW_LINK_HOMEBREW=1 ;;
         --with-aarchx) MAW_UNINSTALL_AARCHX=1 ;;
         -h | --help) usage; exit 0 ;;
-        all) steps="$steps $MAW_ALL_STEPS" ;;
-        prereqs | deps | aarchx-build | wine-build | aarchx-install | wine-install | integrate | check | uninstall)
+        all) steps="$steps $MAW_ALL_STEPS"; full_run=1 ;;
+        prereqs | deps | aarchx-build | wine-build | aarchx-install | wine-install | integrate | check | clean | uninstall)
             steps="$steps $1" ;;
         *) usage >&2; maw_die "unknown argument: $1" ;;
     esac
     shift
 done
-[ -n "$steps" ] || steps=$MAW_ALL_STEPS
+if [ -z "$steps" ]; then steps=$MAW_ALL_STEPS; full_run=1; fi
 
 # shellcheck source=src/config.sh
 . "$MAW_ROOT/src/config.sh"
@@ -112,16 +120,22 @@ for step in $steps; do
         wine-install) step_wine_install ;;
         integrate) step_integrate ;;
         check) step_check ;;
+        clean) step_clean ;;
         uninstall) step_uninstall ;;
     esac
 done
+
+# A complete build that got here passed every step, including check (set -e).
+if [ "$full_run" = 1 ] && [ "$keep_build" = 0 ]; then
+    step_clean
+fi
 
 maw_log "Done in $(( ($(date +%s) - start) / 60 )) min: $steps"
 case " $steps " in
     *" integrate "*)
         cat <<EOF
 
-Wine runs under AArchX. In a new terminal (or: export PATH="$MAW_WRAPPER_BIN:$AARCHX_HOME/bin:\$PATH"):
+Wine runs under AArchX. The wine commands are on PATH in new terminals (this one: export PATH="$MAW_WRAPPER_BIN:$AARCHX_HOME/bin:\$PATH"):
   wine --version
   wineboot -u                        # create the prefix (default $MAW_DEFAULT_WINEPREFIX)
   wine notepad

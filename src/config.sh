@@ -37,7 +37,7 @@
 : "${MAW_WITH_GNUTLS:=1}"      # TLS for Wine's schannel/secur32 (HTTPS in Windows apps)
 : "${MAW_WITH_MOLTENVK:=1}"    # Vulkan -> Metal for winevulkan (Vulkan apps, DXVK, wined3d vulkan renderer)
 : "${MAW_WITH_APIS:=1}"        # generate AArchX native-mode API databases (needed by `-native`)
-: "${MAW_INSTALL_APP:=1}"      # build and install AArchX.app into ~/Applications
+: "${MAW_INSTALL_APP:=0}"      # also build/install AArchX.app (optional GUI; Wine does not need it)
 : "${MAW_MODIFY_PATH:=1}"      # add the wrapper and ocerz dirs to PATH in the shell profile
 : "${MAW_LINK_HOMEBREW:=0}"    # symlink the x86_64 wine into Homebrew's bin so AArchX.app lists it
 

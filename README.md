@@ -30,13 +30,15 @@ cd macos-arm-wine
 
 This installs:
 
-- `~/.aarchx/ocerz`, plus `AArchX.app` in `~/Applications`. This is the same layout AArchX's own installer uses.
+- `~/.aarchx/ocerz`, the AArchX translator. This is the same layout AArchX's own installer uses. Wine's launchers call it directly, so no app is needed. `--with-app` also installs AArchX's optional GUI, `AArchX.app`, into `~/Applications`.
 - `~/.macos-arm-wine/wine`, the x86_64 Wine.
 - `~/.macos-arm-wine/deps`, the x86_64 freetype, gnutls and MoltenVK.
 - `~/.macos-arm-wine/bin`, with `wine`, `wineserver`, `winecfg`, `regedit`, … These launchers run Wine under `ocerz`.
-- a `PATH` line in `~/.zprofile` (or `~/.bash_profile`).
+- a `PATH` line in `~/.zprofile` (or `~/.bash_profile`). It puts the compiled Wine's commands (`~/.macos-arm-wine/bin`) and `ocerz` on `PATH` in every new terminal; `--no-modify-path` skips it.
 
 Last, `./build.sh` runs `check`. It creates a throwaway prefix under `build/` and runs 64- and 32-bit `cmd.exe` under AArchX.
+
+When the whole build succeeds, `./build.sh` deletes the intermediate build files (about 5 GB of objects, Wine build trees and unpacked sources). Logs are kept. Pass `--keep-build` to keep them; a later Wine rebuild is then incremental instead of starting over. `./build.sh clean` cleans on demand.
 
 Wine is pinned to 11.16 on purpose. Wine 11.20 and later changed how the 64-bit process reserves memory, and that change makes `wineboot` hang under AArchX 1.0.7. AGENTS.md has the details.
 

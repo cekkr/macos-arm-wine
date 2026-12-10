@@ -102,15 +102,16 @@ Build-time flow:
 
 `./build.sh [steps]` → [`src/lib/common.sh`](src/lib/common.sh) + [`src/config.sh`](src/config.sh) + every [`src/steps/*.sh`](src/steps) is sourced → `step_<name>` runs in the order given.
 
-Default order: `prereqs` → `deps` → `aarchx-build` → `wine-build` → `aarchx-install` → `wine-install` → `integrate` → `check`.
+Default order: `prereqs` → `deps` → `aarchx-build` → `wine-build` → `aarchx-install` → `wine-install` → `integrate` → `check`. Then comes an automatic `clean`, only for a complete run (no steps named, or `all`) that reached the end, and not with `--keep-build`.
 
 - `prereqs`: checks the host, initializes the submodules, `brew install`s the tools.
 - `deps`: `brew fetch -s` → `build/src/<dep>` → `configure --host=x86_64-apple-darwin` → `$MAW_PREFIX/deps`. MoltenVK is `git clone vX` → `fetchDependencies --macos` → `make macos` (universal) → copy, set the id, re-sign.
-- `aarchx-build`: `make -C external/AArchX ocerz apis app`.
+- `aarchx-build`: `make -C external/AArchX ocerz apis`, plus `app` only with `--with-app`.
 - `wine-build`: `build/wine-tools` (arm64 `__tooldeps__ nls/all`) → `build/wine-x86_64` (cross configure + make).
-- `aarchx-install`: `$AARCHX_HOME/{ocerz,runtime/apis,bin/ocerz}` plus `~/Applications/AArchX.app`.
+- `aarchx-install`: `$AARCHX_HOME/{ocerz,runtime/apis,bin/ocerz}`, plus `~/Applications/AArchX.app` only with `--with-app`.
 - `wine-install`: `make install` → `$MAW_PREFIX/wine`.
 - `integrate`: launcher + symlinks in `$MAW_PREFIX/bin` → PATH line → optional Homebrew link → `wine --version` smoke test.
+- `clean`: deletes `build/{wine-tools,wine-x86_64,src,check-prefix}` and AArchX's `src/*.{o,d}`, and clears the Wine stamps.
 - `check`: throwaway prefix in `build/check-prefix` → `wineboot -u` → 64-bit `cmd /c ver` → 32-bit `syswow64\\cmd.exe`, each with a timeout.
 
 Run-time flow:
@@ -138,6 +139,7 @@ The only entry point. It parses options and steps, sources the libraries, runs t
   - `usage()`: the authoritative option and step list, mirrored in the README.
   - The argument loop: options set the `MAW_*` variables *before* [`src/config.sh`](src/config.sh) is sourced. Config only fills in unset values (`: "${VAR:=default}"`), so options win. `--build-only` appends `prereqs deps aarchx-build wine-build`.
   - `MAW_ALL_STEPS`: the default order. Builds come before installs, so a failed build leaves the previous install intact.
+  - `full_run`/`keep_build`: a run with no steps named (or with `all`) that reaches the end calls `step_clean`, unless `--keep-build` was given. Under `set -e`, reaching the end means every step, including `check`, succeeded.
   - The dispatch `case`: maps a step name to its `step_*` function.
 - **Depends on:** every file in `src/`.
 - **Common mistakes:**
@@ -154,7 +156,7 @@ All defaults: install paths, build paths, the x86_64 triple and deployment targe
   - Build: `MAW_BUILD_DIR`, `MAW_JOBS`.
   - Toolchain: `MAW_X86_HOST`/`MAW_BUILD_TRIPLE`, `MAW_X86_DEPLOYMENT_TARGET` (11.0).
   - MoltenVK: `MOLTENVK_VERSION`, `MOLTENVK_REPO`.
-  - Toggles: `MAW_WITH_GNUTLS`, `MAW_WITH_MOLTENVK`, `MAW_WITH_APIS`, `MAW_INSTALL_APP`, `MAW_MODIFY_PATH`, `MAW_LINK_HOMEBREW`.
+  - Toggles: `MAW_WITH_GNUTLS`, `MAW_WITH_MOLTENVK`, `MAW_WITH_APIS`, `MAW_INSTALL_APP` (default 0: AArchX.app is optional, and Wine reaches `ocerz` through the launcher), `MAW_MODIFY_PATH`, `MAW_LINK_HOMEBREW`.
   - Derived paths, which are not overridable: `MAW_DEPS_PREFIX`, `MAW_WINE_PREFIX`, `MAW_WRAPPER_BIN`, `MAW_MARKER`, `MAW_*_SRC`, `MAW_LOG_DIR`, `MAW_STAMP_DIR`, `MAW_SRC_CACHE`, `MAW_PROFILE_MARK`.
 - **Common mistakes:**
   - Prefixes with spaces break autotools; `step_prereqs` rejects them.
@@ -214,7 +216,7 @@ Steps `aarchx-build` and `aarchx-install`.
 
 - **Key functions:**
   - `step_aarchx_build`: `make -C external/AArchX -j ocerz`, an arm64 check, `ocerz version`, then optionally `make apis` (native-mode API databases generated from the local SDK) and `make app`.
-  - `step_aarchx_install`: refuses a non-empty `$AARCHX_HOME` without `ocerz`. It replaces `ocerz`/`ocerz-umbrella` through a temp file and rename, refreshes `runtime/apis`, sets the `bin/ocerz` symlink and copies the `tools/fetch_guest32_*.sh` helpers. It then installs `AArchX.app` into `~/Applications` unless an app with another bundle id is there. When `AARCHX_HOME` is not `~/.aarchx` it sets `defaults write io.github.mont127.aarchx OcerzPath`.
+  - `step_aarchx_install`: refuses a non-empty `$AARCHX_HOME` without `ocerz`. It replaces `ocerz`/`ocerz-umbrella` through a temp file and rename, refreshes `runtime/apis`, sets the `bin/ocerz` symlink and copies the `tools/fetch_guest32_*.sh` helpers. Only with `--with-app` (`MAW_INSTALL_APP=1`), it then installs `AArchX.app` into `~/Applications`, unless an app with another bundle id is there. The app is never required: the Wine launchers exec `ocerz` directly. When `AARCHX_HOME` is not `~/.aarchx` it sets `defaults write io.github.mont127.aarchx OcerzPath`.
   - `_maw_is_aarchx_app`: bundle-id check. `MAW_AARCHX_APP_ID` and `MAW_LSREGISTER` are shared with uninstall.
 - **Constraints:** `ocerz` finds `runtime/apis` next to its *real* path (`ad_default_root` in [`external/AArchX/src/apidb.c`](external/AArchX/src/apidb.c)), so the runtime must sit beside the installed binary, not in `bin/`.
 - **Common mistakes:**
@@ -244,7 +246,7 @@ Step `integrate`.
 
 - **Key functions:**
   - `step_integrate`: renders [`src/templates/wine-launcher.sh`](src/templates/wine-launcher.sh) with `sed` (`@MAW_WINE_PREFIX@`, `@AARCHX_HOME@`, `@MAW_DEFAULT_WINEPREFIX@`) into `$MAW_PREFIX/bin/macos-arm-wine-launcher`. It deletes stale launcher symlinks (`find -lname`) and links `wine`, `wine64`, `wineserver` and every entry of `MAW_WINE_COMMANDS` that Wine installed. Last, it runs the `wine --version` smoke test.
-  - `_maw_integrate_path`: keeps exactly one PATH line tagged `MAW_PROFILE_MARK` in the login profile, rewriting it in place on re-runs.
+  - `_maw_integrate_path`: keeps exactly one PATH line tagged `MAW_PROFILE_MARK` in the login profile, rewriting it in place on re-runs. On by default (`MAW_MODIFY_PATH=1`): the line puts the compiled Wine's launchers (`$MAW_PREFIX/bin`) and `$AARCHX_HOME/bin` on `PATH`.
   - `_maw_home_rel`: writes `$HOME` symbolically in that line.
   - `_maw_integrate_homebrew` (`--link-homebrew`): `$(brew --prefix)/bin/wine` → the real x86_64 `wine`, so AArchX.app's `find_wines` lists it. It never overwrites a foreign file.
 - **Common mistakes:**
@@ -261,6 +263,20 @@ Step `check`, the end-to-end test of the installed launchers. It is the only che
     - On failure it runs `wineserver -k`. The log is `build/logs/check.log`.
 - **Common mistakes:** pointing it at the user's `WINEPREFIX`. It must stay a throwaway prefix under `build/`.
 
+### [`src/steps/clean.sh`](src/steps/clean.sh)
+
+Step `clean`. It frees the intermediate build files (about 5 GB) once their results are installed. It runs automatically after a complete successful build; see `full_run` in [`build.sh`](build.sh).
+
+- **Key function:** `step_clean`:
+  - deletes `build/wine-tools`, `build/wine-x86_64`, `build/src` (unpacked dependency sources and the MoltenVK clone), `build/check-prefix` and `build/*.out`;
+  - deletes `external/AArchX/src/*.o` and `*.d`;
+  - clears the `wine-tools`, `wine-configure` and `wine-build` stamps.
+- **Keeps:** `build/logs`, the `dep-*` stamps (deps live installed in `$MAW_PREFIX/deps` and need no tree), the installed Wine and AArchX, and the `ocerz` binary in `external/AArchX`.
+- **Consequences:** after a clean, `wine-install` alone fails ("Wine is not built yet"). The next `wine-build` reconfigures and rebuilds Wine from scratch, about 20 min. Use `--keep-build` when iterating on Wine.
+- **Common mistakes:**
+  - Using `make -C external/AArchX clean`. It deletes AArchX's *tracked* `tests/unit/bin` and dirties the submodule.
+  - Deleting a build tree without clearing its stamp. The step would then be skipped against a missing tree.
+
 ### [`src/steps/uninstall.sh`](src/steps/uninstall.sh)
 
 Step `uninstall`.
@@ -271,7 +287,7 @@ Step `uninstall`.
   - the tagged PATH lines in `~/.zprofile` and `~/.bash_profile`;
   - the stamps;
   - with `--with-aarchx` (`MAW_UNINSTALL_AARCHX=1`), `$AARCHX_HOME` and `~/Applications/AArchX.app`, after bundle-id and `ocerz` checks.
-- **Never removes:** Wine prefixes, `~/Library/Caches/ocerz`, `build/`, AArchX's own installer PATH line.
+- **Never removes:** Wine prefixes, `~/Library/Caches/ocerz`, `build/` (use `clean`), AArchX's own installer PATH line.
 
 ### [`src/templates/wine-launcher.sh`](src/templates/wine-launcher.sh)
 
@@ -351,7 +367,7 @@ The Unlicense, for this repository's own files only.
 
 ### AArchX.app integration — Experimental/scaffold
 
-- **Behavior:** `AArchX.app` is installed and finds `~/.aarchx/ocerz`. With `--link-homebrew`, its *Windows programs* menu also lists this Wine.
+- **Behavior:** opt-in with `--with-app`. `AArchX.app` is installed and finds `~/.aarchx/ocerz`. With `--link-homebrew` as well, its *Windows programs* menu also lists this Wine. Without the app, everything works through the `wine` launchers.
 
 ### Pitfall: "Just use Homebrew's molten-vk/freetype"
 
@@ -379,7 +395,7 @@ The Unlicense, for this repository's own files only.
 - Configuration variables (`MAW_*`, `AARCHX_HOME`, `MOLTENVK_*`) → [`src/config.sh`](src/config.sh).
 - Run-time commands `wine`, `wine64`, `wineserver`, `wineboot`, `winecfg`, `wineconsole`, `winedbg`, `winefile`, `winemine`, `winepath`, `msiexec`, `notepad`, `regedit`, `regsvr32` → [`src/templates/wine-launcher.sh`](src/templates/wine-launcher.sh), linked by `step_integrate`.
 - Run-time environment `MACOS_ARM_WINE_MODE`, `MACOS_ARM_WINE_OCERZ`, `MACOS_ARM_WINE_RENDERER` → the launcher template.
-- Install layout (`~/.macos-arm-wine/{bin,wine,deps}`, `~/.aarchx`, `~/Applications/AArchX.app`, the profile PATH line) → [`src/steps/aarchx.sh`](src/steps/aarchx.sh), [`src/steps/wine.sh`](src/steps/wine.sh), [`src/steps/integrate.sh`](src/steps/integrate.sh).
+- Install layout (`~/.macos-arm-wine/{bin,wine,deps}`, `~/.aarchx`, the profile PATH line, and `~/Applications/AArchX.app` with `--with-app`) → [`src/steps/aarchx.sh`](src/steps/aarchx.sh), [`src/steps/wine.sh`](src/steps/wine.sh), [`src/steps/integrate.sh`](src/steps/integrate.sh).
 - `ocerz` flags and `OCERZ_*` variables → upstream [`external/AArchX/docs/reference.md`](external/AArchX/docs/reference.md).
 
 ## Build, Run, Debug, and Release
@@ -394,6 +410,7 @@ git submodule update --init                # fetch external/wine and external/AA
 ./build.sh wine-build --force              # redo one step
 ./build.sh --verbose deps                  # stream build output
 ./build.sh check                           # end-to-end: throwaway prefix, 64- and 32-bit cmd.exe under ocerz
+./build.sh clean                           # delete intermediate build files (auto after a full run; --keep-build skips)
 ./build.sh uninstall [--with-aarchx]       # remove the install (Wine prefixes kept)
 shellcheck -x build.sh src/*.sh src/*/*.sh # lint (brew install shellcheck)
 ```
@@ -452,7 +469,9 @@ Verified on 2026-12-10: macOS 27.2.1 on an 8-core Apple silicon Mac, Xcode SDK 2
   - in `check`, a new prefix boots, 64-bit `cmd /c ver` prints "Microsoft Windows 10.0.19045", and 32-bit `syswow64\cmd.exe` runs;
   - no `ocerz` processes are left afterwards.
 - **Not yet run:**
-  - a single uninterrupted `./build.sh` with the default `AARCHX_HOME=~/.aarchx`, which also covers installing AArchX.app and the PATH line;
+  - a single uninterrupted `./build.sh` with the default `AARCHX_HOME=~/.aarchx`, which also covers the PATH line;
+  - `--with-app` (AArchX.app);
+  - the automatic `clean` at the end of a full run (`step_clean` was only tested on a scratch build dir);
   - `./build.sh uninstall`;
   - `--link-homebrew`;
   - a Vulkan program or an HTTPS client under `ocerz`.
@@ -466,7 +485,7 @@ Verified on 2026-12-10: macOS 27.2.1 on an 8-core Apple silicon Mac, Xcode SDK 2
 
 ### Near-Term Priorities
 
-1. Run the full default `./build.sh` (real `~/.aarchx`, AArchX.app, PATH line) and `./build.sh uninstall`, and record the results above.
+1. Run the full default `./build.sh` (real `~/.aarchx`, PATH line) and `./build.sh uninstall`, and record the results above.
 2. Exercise a Vulkan program and an HTTPS client under `ocerz`.
 3. Report the `pipe2` and `reserve_area` incompatibilities to AArchX upstream. Once fixed there, re-test newer Wine and drop the pin or the `ac_cv_func_pipe2=no` workaround.
 

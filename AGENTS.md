@@ -12,7 +12,7 @@ Maturity: **Experimental/scaffold.** The scripts are new. Section [Current Statu
 
 This project is NOT:
 
-- a fork of Wine or AArchX. Their code lives in the submodules and is never patched here.
+- a fork of Wine or AArchX. Their code lives in the submodules, pinned to upstream commits. Local fixes are carried as patch files in `patches/` and applied at build time; see "Patching the submodules".
 - a native arm64 Wine. Wine can build for aarch64 macOS, but that build cannot use AArchX: AArchX translates whole x86_64 processes, not PE modules.
 - Rosetta-based. AArchX's default *cache* mode reads the x86_64 shared cache that ships with Rosetta, but never runs Rosetta's translator.
 - a Homebrew formula, DXVK/DXMT bundle, CrossOver or Whisky replacement.
@@ -32,7 +32,14 @@ There are no nested `AGENTS.md` files. The submodules carry their own contributo
 
 ## Collaboration and Maintenance Rules
 
-- **Never edit files inside `external/wine` or `external/AArchX`.** Work around upstream behavior from `src/`, for example with configure arguments or environment variables. If a patch is truly unavoidable, add a patch file outside the submodule plus a step that applies it, and document it here.
+- **Patching the submodules is allowed, through patch files only.** Fix a Wine or AArchX bug with a patch when no workaround from `src/` (configure arguments, environment variables, registry settings) fixes it as well.
+  - Patches live outside the submodules, in `patches/wine/` and `patches/AArchX/`. Each one is a `git format-patch` file named `NNNN-short-description.patch`, applied in name order. Its message says what it fixes, the symptom, and whether it was reported upstream (with the link).
+  - Never commit edits inside `external/*`, and never move a submodule pointer to a local commit. The submodules stay pinned to upstream commits, and the build applies the patches to their working trees.
+  - `maw_apply_patches` in [`src/lib/common.sh`](src/lib/common.sh) applies them at the start of `wine-build` and `aarchx-build`, so a step run alone never compiles unpatched code. It skips a patch that `git apply --reverse --check` shows is already applied, and fails the build on one that does not apply. It keeps a copy of every applied patch in `build/patches-applied/<name>/`; when a patch was edited or removed since, it reverses all recorded patches (newest first) and applies the current set again.
+  - The `wine-build` stamp is keyed to the Wine commit plus `maw_patch_key wine`, so a patch change reruns `make`, incrementally. The `wine-tools` and `wine-configure` stamps stay keyed to the commit alone: a patch change neither wipes the tree nor reconfigures. AArchX has no stamp; its `make` is incremental.
+  - A patched submodule shows as modified in `git status`. That is expected; never commit it. If `build/patches-applied` is lost while a patch that has since been removed is still applied, `git -C external/<name> checkout -- <files>` restores the files the patch touched.
+  - Each patch gets a line in "Critical Implementation Contracts" and in `README.md` ("Patches").
+  - On a submodule bump, re-check every patch: drop it if upstream fixed the bug, refresh it if it no longer applies.
 - **Bumping a submodule is a deliberate change.** Use `git -C external/<name> fetch && git -C external/<name> checkout <rev>`, then `git add external/<name>`.
   - `external/wine` is pinned to the **`wine-11.16`** tag on purpose; see the contract "Wine version pin". Never move it past `wine-11.19` without re-running `./build.sh check` against the AArchX in `external/AArchX`.
   - After any bump, re-check every contract below that cites upstream code: Wine's `WINE_CHECK_SONAME`, the darwin loader flags, `--enable-archs` and `pipe2`; AArchX's runtime lookup, `is_wine_loader` and `find_wines`.
@@ -82,11 +89,20 @@ There are no nested `AGENTS.md` files. The submodules carry their own contributo
   - Under `ocerz` (AArchX 1.0.7) the newer code makes `reserve_area` in `dlls/ntdll/unix/virtual.c` spin forever. `ocerz` denies a `VM_FLAGS_FIXED` `mach_vm_map` (`KERN_NO_SPACE`) for a hole that `mach_vm_region` still reports as free, and Wine retries the same hole.
   - Symptom: `wineboot --init` at 100% CPU with an empty `system32`, and `OCERZ_STRACE_EXE=wineboot.exe` shows endless `mach_vm_map FIXED denied … size=0x100000000`.
   - Wine 12.0-rc1 reproduced it. AArchX documents Wine 11.8 and 11.16 Staging as working, and wine-11.16 predates every change listed above.
-  - This is an AArchX/Wine incompatibility to report upstream. Do not patch Wine in the submodule.
+  - This is an AArchX/Wine incompatibility to report upstream. A fix may be carried as a patch (see "Patching the submodules"); until one is verified with `./build.sh check`, keep the pin.
 - **No `pipe2`.** The macOS 27 SDK declares `pipe2`, so Wine's configure sets `HAVE_PIPE2`. Under `ocerz` (AArchX 1.0.7), `pipe2` returns success but loses the second descriptor (`fd[1] == 0`). Wine's `server_pipe()` then sends `wineserver` bogus `reply_fd`/`wait_fd`; the server logs `init_first_thread( … reply_fd=0, wait_fd=0 …)` followed by `*killed*`, and every Wine command hangs.
   - `_maw_wine_configure_args` passes `ac_cv_func_pipe2=no`, and `_maw_wine_check_configure` fails if `HAVE_PIPE2` comes back.
   - Re-check this when bumping the SDK or AArchX. Any other function that is new in the macOS 26/27 SDK and that Wine detects needs the same treatment.
   - Probe for this class of bug: a tiny x86_64 C program run with `ocerz -cache -- ./probe`.
+- **Patch `patches/wine/0001-wined3d-recreate-spirv-shader-data-after-reset.patch`.** `wined3d_device_reset` (with `reset_state`, as d3d9's `Reset` does) calls `adapter_uninit_3d` then `adapter_init_3d`. For Vulkan, `adapter_vk_uninit_3d_cs` runs `shader_destroy` on every shader of the device, which frees and NULLs `shader->backend_data`. The shaders themselves survive: the application's, and the fixed-function ones cached in `device->ffp_vertex_shaders`/`ffp_pixel_shaders`. Nothing precompiles them again.
+  - Symptom: a d3d9 game that resets its device crashes on the next draw. The error is "Access violation reading location 0x00000018" in `shader_spirv_resource_bindings_init+0xcb`, called from `shader_spirv_apply_draw_state`. GTA San Andreas does this at start-up.
+  - The patch recreates the backend data on first use in `shader_spirv_resource_bindings_init`, the first reader on every draw and dispatch, as the GL backend does by compiling lazily. The bug is still present in wine-12.0-rc1 and not yet reported upstream.
+- **Patch `patches/wine/0002-wined3d-static-topology-for-vulkan-triangle-fans.patch`.** With `VK_EXT_extended_dynamic_state2`, wined3d builds every triangle pipeline with the topology class (`TRIANGLE_LIST`) and sets the real topology per draw with `vkCmdSetPrimitiveTopologyEXT` (`context_vk.c`). Metal has no fan primitive. MoltenVK emulates fans (fan → indexed triangle list) only for pipelines whose own topology is `TRIANGLE_FAN`, so a fan that arrives only as dynamic state is drawn wrong.
+  - Symptom: a 4-vertex fan quad covers only one diagonal half and the rest stays black. RenderWare's Im2D draws GTA San Andreas's menus and loading screens this way.
+  - The patch puts `TRIANGLE_FAN` in the pipeline key for fans; other primitive types keep sharing the class pipelines. Not yet reported upstream.
+- **Default renderer: Vulkan.** Under `ocerz` (AArchX 1.0.7), wined3d's OpenGL renderer creates contexts but every GL command buffer fails. Apple's driver logs `GLDRendererMetal command buffer completion error … IOGPUCommandQueueErrorDomain Code=1`, and nothing is drawn, not even a clear.
+  - Only Wine processes are affected. A plain x86_64 CGL program (legacy or 4.1 core, offscreen or in an `NSOpenGLView` drawn from a second thread) renders under `ocerz -cache`, even when the binary is named `wine`. The same Wine build renders under Rosetta. With `OCERZ_NO_FILEMAP=1`, the GL path also ends in a guest `UD2` in `libdispatch.dylib+0x315ac` on a workqueue thread.
+  - `step_integrate` therefore renders the launcher with `vulkan` as the default `WINE_D3D_CONFIG` renderer when MoltenVK is installed, and `gl` otherwise. This is an AArchX bug to report upstream.
 - **WoW64 only.** The x86_64 build uses `--enable-archs=i386,x86_64`. No i386 Mach-O exists, and 32-bit Windows programs run in the 64-bit process; AArchX documents this mode ("Wine and i386").
 - **The loader must stay named `wine`.** `ocerz` gives Wine processes a fixed memory-arena base when the loader's basename is `wine`/`wine64`, or when the binary has a `WINE_RESERVE` segment (`is_wine_loader` in [`external/AArchX/src/main.c`](external/AArchX/src/main.c)).
   - The x86_64 build gets `WINE_RESERVE` through `-no_huge` zerofill (no preloader): `darwin*` → `x86_64` in `configure.ac`.
@@ -106,8 +122,8 @@ Default order: `prereqs` → `deps` → `aarchx-build` → `wine-build` → `aar
 
 - `prereqs`: checks the host, initializes the submodules, `brew install`s the tools.
 - `deps`: `brew fetch -s` → `build/src/<dep>` → `configure --host=x86_64-apple-darwin` → `$MAW_PREFIX/deps`. MoltenVK is `git clone vX` → `fetchDependencies --macos` → `make macos` (universal) → copy, set the id, re-sign.
-- `aarchx-build`: `make -C external/AArchX ocerz apis`, plus `app` only with `--with-app`.
-- `wine-build`: `build/wine-tools` (arm64 `__tooldeps__ nls/all`) → `build/wine-x86_64` (cross configure + make).
+- `aarchx-build`: `patches/AArchX` → `make -C external/AArchX ocerz apis`, plus `app` only with `--with-app`.
+- `wine-build`: `patches/wine` → `build/wine-tools` (arm64 `__tooldeps__ nls/all`) → `build/wine-x86_64` (cross configure + make).
 - `aarchx-install`: `$AARCHX_HOME/{ocerz,runtime/apis,bin/ocerz}`, plus `~/Applications/AArchX.app` only with `--with-app`.
 - `wine-install`: `make install` → `$MAW_PREFIX/wine`.
 - `integrate`: launcher + symlinks in `$MAW_PREFIX/bin` → PATH line → optional Homebrew link → `wine --version` smoke test.
@@ -168,7 +184,8 @@ Shared helpers with no step logic.
 
 - **Key functions:**
   - `maw_run_logged <name> cmd…`: runs a command with output appended to `build/logs/<name>.log`. On failure it prints the last 40 lines and exits. `MAW_VERBOSE=1` streams the output through `tee`, which relies on `pipefail` from `build.sh`.
-  - `maw_stamp_done <name> [key]`/`maw_stamp_set <name> [key]`/`maw_stamp_clear`: completion stamps in `build/stamps`. The first line is `key=<key>`, and a stamp only counts for the same key; the Wine steps use the Wine commit. `MAW_FORCE=1` ignores stamps.
+  - `maw_stamp_done <name> [key]`/`maw_stamp_set <name> [key]`/`maw_stamp_clear`: completion stamps in `build/stamps`. The first line is `key=<key>`, and a stamp only counts for the same key; the Wine steps use the Wine commit (plus the patch set for `wine-build`). `MAW_FORCE=1` ignores stamps.
+  - `maw_patch_files <name>`, `maw_patch_key <name>`, `maw_apply_patches <name> <src>`: the submodule patches; see "Patching the submodules".
   - `maw_brew_source <formula>`: `brew fetch --build-from-source`, then prints `brew --cache --build-from-source`.
   - `maw_extract`: fresh untar with `--strip-components 1`.
   - `maw_x86_env`: exports the x86_64 cross environment (`CC`/`CXX`/`OBJC`, `-arch x86_64`, `CPPFLAGS`/`LDFLAGS` on the deps prefix, `MACOSX_DEPLOYMENT_TARGET`, isolated `PKG_CONFIG_LIBDIR`). **Always call it in a subshell.**
@@ -215,7 +232,7 @@ Step `deps`: x86_64 native dependencies, installed into `$MAW_PREFIX/deps`. It a
 Steps `aarchx-build` and `aarchx-install`.
 
 - **Key functions:**
-  - `step_aarchx_build`: `make -C external/AArchX -j ocerz`, an arm64 check, `ocerz version`, then optionally `make apis` (native-mode API databases generated from the local SDK) and `make app`.
+  - `step_aarchx_build`: `maw_apply_patches AArchX`, then `make -C external/AArchX -j ocerz`, an arm64 check, `ocerz version`, then optionally `make apis` (native-mode API databases generated from the local SDK) and `make app`.
   - `step_aarchx_install`: refuses a non-empty `$AARCHX_HOME` without `ocerz`. It replaces `ocerz`/`ocerz-umbrella` through a temp file and rename, refreshes `runtime/apis`, sets the `bin/ocerz` symlink and copies the `tools/fetch_guest32_*.sh` helpers. Only with `--with-app` (`MAW_INSTALL_APP=1`), it then installs `AArchX.app` into `~/Applications`, unless an app with another bundle id is there. The app is never required: the Wine launchers exec `ocerz` directly. When `AARCHX_HOME` is not `~/.aarchx` it sets `defaults write io.github.mont127.aarchx OcerzPath`.
   - `_maw_is_aarchx_app`: bundle-id check. `MAW_AARCHX_APP_ID` and `MAW_LSREGISTER` are shared with uninstall.
 - **Constraints:** `ocerz` finds `runtime/apis` next to its *real* path (`ad_default_root` in [`external/AArchX/src/apidb.c`](external/AArchX/src/apidb.c)), so the runtime must sit beside the installed binary, not in `bin/`.
@@ -230,8 +247,9 @@ Steps `wine-build` and `wine-install`.
   - `_maw_wine_path`: puts Homebrew's keg-only `bison` first, because Xcode's bison 2.3 is too old.
   - `_maw_wine_tools`: the arm64 `build/wine-tools` tree (`--enable-archs=x86_64`, `--with-freetype` for `sfnt2fon`, every other optional library off) plus `make __tooldeps__ nls/all`.
   - `_maw_wine_configure_args`: fills `MAW_WINE_ARGS`. It covers prefix, host and build triples, `--with-wine-tools`, `--enable-archs=i386,x86_64` and `--disable-tests`, turns off Linux/X11-only features, and adds the freetype/gnutls/MoltenVK flags with absolute `ac_cv_lib_soname_*`.
-  - `_maw_wine_key`: the Wine submodule commit, used as the stamp key for `wine-tools`, `wine-configure` and `wine-build`. Switching Wine versions therefore rebuilds the tools from scratch: `build/wine-tools` is wiped.
-  - `step_wine_build`: configures once per `wine-configure` stamp, with `CC`/`CXX` from `maw_x86_env` and `CFLAGS` unset. It then runs `make -j`, which takes tens of minutes, and checks that `loader/wine` is x86_64.
+  - `_maw_wine_key`: the Wine submodule commit, used as the stamp key for `wine-tools` and `wine-configure`. Switching Wine versions therefore rebuilds the tools from scratch: `build/wine-tools` is wiped.
+  - `_maw_wine_build_key`: the commit plus `maw_patch_key wine`, the key of the `wine-build` stamp.
+  - `step_wine_build`: applies `patches/wine` (`maw_apply_patches`), then configures once per `wine-configure` stamp, with `CC`/`CXX` from `maw_x86_env` and `CFLAGS` unset. It then runs `make -j`, which takes tens of minutes, and checks that `loader/wine` is x86_64.
   - `_maw_wine_check_configure`: assertions on `include/config.h`: the absolute sonames, and that `HAVE_PIPE2` is not defined.
   - `step_wine_install`: wipes `$MAW_PREFIX/wine` through the guarded delete, then `make install`, then checks the arch.
 - **Outputs:** `build/wine-tools`, `build/wine-x86_64`, `$MAW_PREFIX/wine/{bin,lib,share}`.
@@ -245,7 +263,7 @@ Steps `wine-build` and `wine-install`.
 Step `integrate`.
 
 - **Key functions:**
-  - `step_integrate`: renders [`src/templates/wine-launcher.sh`](src/templates/wine-launcher.sh) with `sed` (`@MAW_WINE_PREFIX@`, `@AARCHX_HOME@`, `@MAW_DEFAULT_WINEPREFIX@`) into `$MAW_PREFIX/bin/macos-arm-wine-launcher`. It deletes stale launcher symlinks (`find -lname`) and links `wine`, `wine64`, `wineserver` and every entry of `MAW_WINE_COMMANDS` that Wine installed. Last, it runs the `wine --version` smoke test.
+  - `step_integrate`: renders [`src/templates/wine-launcher.sh`](src/templates/wine-launcher.sh) with `sed` (`@MAW_WINE_PREFIX@`, `@AARCHX_HOME@`, `@MAW_DEFAULT_WINEPREFIX@`, and `@MAW_DEFAULT_RENDERER@`: `vulkan` when `$MAW_DEPS_PREFIX/lib/libMoltenVK.dylib` exists, else `gl`; see the contract "Default renderer: Vulkan") into `$MAW_PREFIX/bin/macos-arm-wine-launcher`. It deletes stale launcher symlinks (`find -lname`) and links `wine`, `wine64`, `wineserver` and every entry of `MAW_WINE_COMMANDS` that Wine installed. Last, it runs the `wine --version` smoke test.
   - `_maw_integrate_path`: keeps exactly one PATH line tagged `MAW_PROFILE_MARK` in the login profile, rewriting it in place on re-runs. On by default (`MAW_MODIFY_PATH=1`): the line puts the compiled Wine's launchers (`$MAW_PREFIX/bin`) and `$AARCHX_HOME/bin` on `PATH`.
   - `_maw_home_rel`: writes `$HOME` symbolically in that line.
   - `_maw_integrate_homebrew` (`--link-homebrew`): `$(brew --prefix)/bin/wine` → the real x86_64 `wine`, so AArchX.app's `find_wines` lists it. It never overwrites a foreign file.
@@ -271,7 +289,7 @@ Step `clean`. It frees the intermediate build files (about 5 GB) once their resu
   - deletes `build/wine-tools`, `build/wine-x86_64`, `build/src` (unpacked dependency sources and the MoltenVK clone), and `build/check-prefix`. Other files in `build/`, such as a captured console log, are left alone;
   - deletes `external/AArchX/src/*.o` and `*.d`;
   - clears the `wine-tools`, `wine-configure` and `wine-build` stamps.
-- **Keeps:** `build/logs`, the `dep-*` stamps (deps live installed in `$MAW_PREFIX/deps` and need no tree), the installed Wine and AArchX, and the `ocerz` binary in `external/AArchX`.
+- **Keeps:** `build/logs`, `build/patches-applied`, the `dep-*` stamps (deps live installed in `$MAW_PREFIX/deps` and need no tree), the installed Wine and AArchX, and the `ocerz` binary in `external/AArchX`.
 - **Consequences:** after a clean, `wine-install` alone fails ("Wine is not built yet"). The next `wine-build` reconfigures and rebuilds Wine from scratch, about 20 min. Use `--keep-build` when iterating on Wine.
 - **Common mistakes:**
   - Using `make -C external/AArchX clean`. It deletes AArchX's *tracked* `tests/unit/bin` and dirties the submodule.
@@ -303,8 +321,15 @@ POSIX `sh` template for the run-time launcher. It is the only code that runs eve
   - `WINELOADER`/`WINESERVER` → the real binaries;
   - `WINEPREFIX` → `@MAW_DEFAULT_WINEPREFIX@` if unset;
   - `SDL_NO_SIGNAL_HANDLERS=1`, the same as AArchX's CrossOver shims;
-  - `MACOS_ARM_WINE_RENDERER` → `WINE_D3D_CONFIG=renderer=…` unless that is already set.
+  - `MACOS_ARM_WINE_RENDERER` (default `@MAW_DEFAULT_RENDERER@`) → `WINE_D3D_CONFIG=renderer=…` unless that is already set.
 - **Common mistakes:** Bash-isms (it runs under `/bin/sh`) and dropping `--` before the target path (`ocerz` parses its own flags until `--`).
+
+### [`patches/`](patches)
+
+Local fixes to the submodules, as `git format-patch` files: `patches/wine/` and `patches/AArchX/` (the latter does not exist until it has a patch). See the rule "Patching the submodules" and the contracts naming each patch.
+
+- `wine/0001-wined3d-recreate-spirv-shader-data-after-reset.patch`: see the contract of that name.
+- `wine/0002-wined3d-static-topology-for-vulkan-triangle-fans.patch`: see the contract of that name.
 
 ### [`.gitmodules`](.gitmodules)
 
@@ -312,7 +337,7 @@ Declares `external/AArchX` (`https://github.com/mont127/AArchX.git`) and `extern
 
 ### [`external/wine`](external/wine)
 
-Upstream Wine (wine-mirror), pinned to the `wine-11.16` tag; see the contract "Wine version pin". Read-only for this project. The relevant upstream files are:
+Upstream Wine (wine-mirror), pinned to the `wine-11.16` tag; see the contract "Wine version pin". Not edited in place: local changes are patch files in `patches/wine/`. The relevant upstream files are:
 
 - [`configure.ac`](external/wine/configure.ac): options, the `darwin*` section with loader flags and `WINE_RESERVE`, the Vulkan/MoltenVK soname logic, and the `--with-wine-tools` requirement.
 - [`aclocal.m4`](external/wine/aclocal.m4): `WINE_CHECK_SONAME`.
@@ -320,7 +345,7 @@ Upstream Wine (wine-mirror), pinned to the `wine-11.16` tag; see the contract "W
 
 ### [`external/AArchX`](external/AArchX)
 
-Upstream AArchX (`ocerz` 1.0.7 when added). Read-only for this project. The relevant upstream files are:
+Upstream AArchX (`ocerz` 1.0.7 when added). Not edited in place: local changes are patch files in `patches/AArchX/`. The relevant upstream files are:
 
 - [`Makefile`](external/AArchX/Makefile): the `ocerz`, `apis`, `app` and `check` targets.
 - [`src/main.c`](external/AArchX/src/main.c): `is_wine_loader`, `apply_wine_defaults`.
@@ -357,9 +382,9 @@ The Unlicense, for this repository's own files only.
 
 ### Vulkan → Metal (MoltenVK) — Experimental/scaffold
 
-- **Behavior:** `winevulkan` loads the x86_64 MoltenVK. `MACOS_ARM_WINE_RENDERER=vulkan` makes wined3d render Direct3D through Vulkan. DXVK and DXMT are not bundled.
+- **Behavior:** `winevulkan` loads the x86_64 MoltenVK. wined3d renders Direct3D through Vulkan by default (the launcher sets `WINE_D3D_CONFIG=renderer=vulkan`), with fixed-function state compiled to HLSL (`ffp_hlsl`, always on for Vulkan). DXVK and DXMT are not bundled.
 - **Owners:** `_maw_dep_moltenvk` in [`src/steps/deps.sh`](src/steps/deps.sh); the Vulkan args in `_maw_wine_configure_args`.
-- **Gap:** not yet exercised with a Vulkan program under `ocerz`.
+- **Status:** a 32-bit Direct3D 9 test program draws its fixed-function triangle and clear correctly under `ocerz`. GTA San Andreas needs `patches/wine/0001` and `0002`. A 4-vertex triangle-fan quad fills the whole target with `0002` and only one diagonal half without it. wined3d logs `validate_state_table … should have a representative` for fixed-function states at device creation; that is harmless.
 
 ### TLS (gnutls) — Experimental/scaffold
 
@@ -436,7 +461,7 @@ Release: Not applicable. There are no packaged releases; users build from source
 
 ## Data, Security, Privacy, and Compatibility Boundaries
 
-- **Canonical vs. derived:** sources are canonical: the submodules, plus Homebrew or git for dependencies. Everything under `build/`, `$MAW_PREFIX`, `$AARCHX_HOME/runtime/apis` and `external/AArchX/runtime/apis` is derived and can be rebuilt.
+- **Canonical vs. derived:** sources are canonical: the submodules, `patches/`, plus Homebrew or git for dependencies. `build/patches-applied` records what was applied to the submodules' working trees. Everything under `build/`, `$MAW_PREFIX`, `$AARCHX_HOME/runtime/apis` and `external/AArchX/runtime/apis` is derived and can be rebuilt.
 - **User data:** Wine prefixes (`$WINEPREFIX`, default `~/.wine-macos-arm`) and `~/Library/Caches/ocerz` are user data. Scripts MUST NOT delete them.
 - **Shared state with other tools:**
   - `$AARCHX_HOME` is shared with AArchX's official installer, which uses the same layout. Installing replaces `ocerz` but keeps other files, such as `runtime/guest32`.
@@ -469,6 +494,11 @@ Verified on 2026-12-10: macOS 27.2.1 on an 8-core Apple silicon Mac, Xcode SDK 2
   - in `check`, a new prefix boots, 64-bit `cmd /c ver` prints "Microsoft Windows 10.0.19045", and 32-bit `syswow64\cmd.exe` runs;
   - no `ocerz` processes are left afterwards.
 - A plain `./build.sh` (default `AARCHX_HOME=~/.aarchx`, no app) exits 0. It installs `~/.aarchx/ocerz` and adds the PATH line to `~/.zprofile`, so a new login shell resolves `wine` to `~/.macos-arm-wine/bin/wine` and prints `wine-11.16`. `check` passes, and the automatic `clean` shrinks `build/` from about 5 GB to 40 MB (logs and stamps).
+- Later on 2026-12-10, with `patches/wine/0001` and `0002`:
+  - `./build.sh wine-build wine-install integrate check` applies the patches, rebuilds Wine (29 min from a cleaned tree) and passes `check`. A later patch change reran only `make` (under a minute).
+  - `maw_apply_patches` was exercised on a scratch repository under `/bin/bash` 3.2: fresh apply, re-run (skips), edited patch (reverses, then re-applies), removed patch (reverses) and a patch that does not apply (fails the build).
+  - A 32-bit Direct3D 9 test program renders correctly under `ocerz` on the Vulkan renderer: fixed-function triangle, clear, and a 4-vertex fan quad.
+  - GTA San Andreas (1.0 US) gets past device creation and reset to its first images on the Vulkan renderer. Its intro movies still abort: `unimplemented function winegstreamer.dll.winegstreamer_create_wm_sync_reader`, because this Wine has no GStreamer.
 - **Not yet run:**
   - `--with-app` (AArchX.app);
   - `./build.sh uninstall`;
@@ -479,14 +509,18 @@ Verified on 2026-12-10: macOS 27.2.1 on an 8-core Apple silicon Mac, Xcode SDK 2
 
 - No CI and no automated tests.
 - DXVK and DXMT (D3D → Vulkan/Metal) are not built. Direct3D goes through wined3d (OpenGL, or Vulkan with `MACOS_ARM_WINE_RENDERER=vulkan`).
-- SDL2, gstreamer and ffmpeg are not built for x86_64, so there is no SDL joystick backend and no gstreamer media playback.
+- SDL2, gstreamer and ffmpeg are not built for x86_64, so there is no SDL joystick backend and no gstreamer media playback. Without `winegstreamer`, `wmvcore`'s delay import of `winegstreamer_create_wm_sync_reader` cannot be resolved, and a program that plays a video through it aborts ("unimplemented function winegstreamer.dll.winegstreamer_create_wm_sync_reader"). GTA San Andreas's intro movies hit this.
 - Unknown — verify before changing deps: which x86 CPU extensions `ocerz` translates. The crypto stack is built without runtime-dispatched SIMD for that reason.
+- wined3d's OpenGL renderer draws nothing under `ocerz`; see the contract "Default renderer: Vulkan".
+- Native mode (`MACOS_ARM_WINE_MODE=native`) cannot run this Wine: `ocerz` stops with `bridge: /usr/lib/libSystem.B.dylib __thread_set_tsd_base not implemented` (exit 72), called from `ntdll.so`, which sets the gs base on macOS.
+- Wine processes occasionally fail to start under `ocerz` with `could not load kernel32.dll, status c0000135`, `failed to load …/ntdll.dll error c000007b`, or `map_file_into_view mmap error Bad address` (then `explorer` does not start and no window can be created). Running the command again works.
+- Display modes come from the Mac display, which has no 4:3 low resolutions. A game that needs one fails with, for example, "Cannot find 800x600 video mode". The per-program fix is the registry value `HKCU\Software\Wine\AppDefaults\<exe>\X11 Driver\EmulateModeset=Y` (read by win32u for every driver): Wine then offers its standard virtual modes, scaled to the screen.
 
 ### Near-Term Priorities
 
 1. Run `./build.sh uninstall` and record the result above.
-2. Exercise a Vulkan program and an HTTPS client under `ocerz`.
-3. Report the `pipe2` and `reserve_area` incompatibilities to AArchX upstream. Once fixed there, re-test newer Wine and drop the pin or the `ac_cv_func_pipe2=no` workaround.
+2. Exercise a native Vulkan program and an HTTPS client under `ocerz`.
+3. Report the `pipe2`, `reserve_area` and Wine OpenGL incompatibilities to AArchX upstream, and `patches/wine/0001`/`0002` to Wine. Once fixed there, re-test newer Wine and drop the pin, the `ac_cv_func_pipe2=no` workaround, the patch or the Vulkan default.
 
 ## Task Start and Handoff Checklist
 

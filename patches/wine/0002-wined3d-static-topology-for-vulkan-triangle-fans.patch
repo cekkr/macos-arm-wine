@@ -1,0 +1,42 @@
+From: macos-arm-wine <noreply@invalid>
+Subject: [PATCH] wined3d: Give Vulkan triangle fans a static pipeline topology.
+
+With VK_EXT_extended_dynamic_state2, wined3d builds every triangle
+pipeline with the topology class (VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
+and sets the real topology per draw with vkCmdSetPrimitiveTopologyEXT().
+Metal has no triangle fan primitive; MoltenVK emulates fans by
+converting them to indexed triangle lists, but only for pipelines whose
+own topology is TRIANGLE_FAN. A fan that only arrives as dynamic state
+is drawn as another triangle primitive.
+
+Use the fan topology in the pipeline key for triangle fans, so they get
+pipelines of their own; every other primitive type keeps sharing the
+class pipelines.
+
+Symptom: d3d9/ddraw games that draw 2D quads as 4-vertex fans
+(RenderWare's Im2D, GTA San Andreas's menus and loading screens) show
+only one diagonal half of each quad under renderer=vulkan on MoltenVK;
+the other half stays black. Not yet reported upstream.
+---
+diff --git a/dlls/wined3d/context_vk.c b/dlls/wined3d/context_vk.c
+index 2303998..748825a 100644
+--- a/dlls/wined3d/context_vk.c
++++ b/dlls/wined3d/context_vk.c
+@@ -2853,7 +2853,16 @@ static bool wined3d_context_vk_update_graphics_pipeline_key(struct wined3d_conte
+ 
+     if (vk_info->dynamic_state2)
+     {
+-        vk_topology = vk_topology_class_from_wined3d(state->primitive_type);
++        /* Triangle fans get pipelines of their own with a static fan
++         * topology. Implementations that emulate fans, like MoltenVK (Metal
++         * has no fan primitive), decide on the emulation from the pipeline's
++         * topology; a fan that only arrives through
++         * vkCmdSetPrimitiveTopologyEXT() is drawn as another triangle
++         * primitive, and a quad drawn as a fan loses half of its area. */
++        if (state->primitive_type == WINED3D_PT_TRIANGLEFAN)
++            vk_topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
++        else
++            vk_topology = vk_topology_class_from_wined3d(state->primitive_type);
+         if (key->ia_desc.topology != vk_topology)
+         {
+             key->ia_desc.topology = vk_topology;

@@ -15,10 +15,15 @@ step_integrate() {
 
     maw_log "Installing launchers into $MAW_WRAPPER_BIN"
     mkdir -p "$MAW_WRAPPER_BIN"
-    local launcher="$MAW_WRAPPER_BIN/macos-arm-wine-launcher"
+    local launcher="$MAW_WRAPPER_BIN/macos-arm-wine-launcher" renderer=gl
+    # wined3d's OpenGL renderer draws nothing under ocerz; Vulkan (MoltenVK)
+    # works, so it is the default whenever this install has MoltenVK.
+    [ -f "$MAW_DEPS_PREFIX/lib/libMoltenVK.dylib" ] && renderer=vulkan
+    maw_info "default Direct3D renderer: $renderer (MACOS_ARM_WINE_RENDERER overrides)"
     sed -e "s|@MAW_WINE_PREFIX@|$MAW_WINE_PREFIX|g" \
         -e "s|@AARCHX_HOME@|$AARCHX_HOME|g" \
         -e "s|@MAW_DEFAULT_WINEPREFIX@|$MAW_DEFAULT_WINEPREFIX|g" \
+        -e "s|@MAW_DEFAULT_RENDERER@|$renderer|g" \
         "$MAW_ROOT/src/templates/wine-launcher.sh" >"$launcher.new"
     chmod 755 "$launcher.new"
     mv -f "$launcher.new" "$launcher"

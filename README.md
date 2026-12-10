@@ -51,9 +51,37 @@ e.g. `./build.sh wine-build`. Finished work is skipped on re-runs; `--force` red
 wineboot -u                    # create the prefix (default ~/.wine-macos-arm)
 wine notepad
 wine /path/to/setup.exe
-MACOS_ARM_WINE_RENDERER=vulkan wine game.exe   # Direct3D → wined3d → Vulkan → MoltenVK → Metal
+wine game.exe                                  # Direct3D → wined3d → Vulkan → MoltenVK → Metal (default)
+MACOS_ARM_WINE_RENDERER=gl wine game.exe       # wined3d's OpenGL renderer instead
 MACOS_ARM_WINE_MODE=native wine program.exe    # AArchX native mode
 ```
+
+Direct3D uses wined3d's Vulkan renderer by default. Under AArchX, wined3d's
+OpenGL renderer runs but draws nothing, so `gl` is only the default in a build
+without MoltenVK (`--no-moltenvk`).
+
+Older games that insist on a fixed resolution such as 800x600 ("Cannot find
+800x600 video mode", GTA San Andreas) see only the Mac display's own modes.
+Let Wine offer the standard ones, scaled to the screen, for that program:
+
+```sh
+wine reg add 'HKCU\Software\Wine\AppDefaults\gta_sa.exe\X11 Driver' /v EmulateModeset /d Y /f
+```
+
+## Patches
+
+Wine and AArchX are pinned to upstream commits and never edited in place. Local
+fixes are patch files in `patches/wine/` and `patches/AArchX/`, which
+`wine-build` and `aarchx-build` apply to the submodules' working trees before
+compiling (so `git status` shows the submodules as modified). Adding, editing or
+removing a patch takes effect on the next build. Current patches:
+
+- `patches/wine/0001-wined3d-recreate-spirv-shader-data-after-reset.patch`: fixes a
+  crash in wined3d's Vulkan renderer after a Direct3D 9 device reset
+  (`shader_spirv_resource_bindings_init`, access violation at `0x18`).
+- `patches/wine/0002-wined3d-static-topology-for-vulkan-triangle-fans.patch`: on
+  MoltenVK, quads drawn as triangle fans (2D menus and loading screens in older
+  games) showed only one diagonal half, the other black.
 
 ## Uninstall
 

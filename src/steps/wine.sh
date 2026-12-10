@@ -20,6 +20,9 @@ _maw_wine_path() {
 # Stamp key: the Wine commit. Tools and tree from different Wine versions
 # must never be mixed.
 _maw_wine_key() { git -C "$MAW_WINE_SRC" rev-parse HEAD 2>/dev/null || echo unknown; }
+# The compile stamp also follows patches/wine, so adding or editing a patch
+# reruns make (incrementally) without reconfiguring.
+_maw_wine_build_key() { echo "$(_maw_wine_key)+patches=$(maw_patch_key wine)"; }
 
 _maw_wine_tools() {
     local dir="$MAW_BUILD_DIR/wine-tools" key
@@ -100,10 +103,13 @@ _maw_wine_configure_args() {
 }
 
 step_wine_build() {
+    maw_log "Applying patches/wine to external/wine"
+    maw_apply_patches wine "$MAW_WINE_SRC"
     _maw_wine_tools
 
-    local dir="$MAW_BUILD_DIR/wine-x86_64" key
+    local dir="$MAW_BUILD_DIR/wine-x86_64" key build_key
     key=$(_maw_wine_key)
+    build_key=$(_maw_wine_build_key)
     maw_log "Building Wine $(sed 's/^Wine version //' "$MAW_WINE_SRC/VERSION") for x86_64 macOS (i386+x86_64 PE)"
     if ! maw_stamp_done wine-configure "$key"; then
         _maw_wine_configure_args
@@ -122,7 +128,7 @@ step_wine_build() {
         maw_stamp_set wine-configure "$key"
         maw_stamp_clear wine-build
     fi
-    if ! maw_stamp_done wine-build "$key"; then
+    if ! maw_stamp_done wine-build "$build_key"; then
         (
             _maw_wine_path
             export MACOSX_DEPLOYMENT_TARGET="$MAW_X86_DEPLOYMENT_TARGET"
@@ -131,7 +137,7 @@ step_wine_build() {
             maw_run_logged wine-build make -j"$MAW_JOBS"
         ) || exit 1
         maw_check_arch "$dir/loader/wine" x86_64
-        maw_stamp_set wine-build "$key"
+        maw_stamp_set wine-build "$build_key"
     else
         maw_info "Wine: already built (MAW_FORCE=1 to rebuild)"
     fi

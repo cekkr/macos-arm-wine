@@ -14,8 +14,12 @@
 #                                      libraries, needs Rosetta's shared cache)
 #   MACOS_ARM_WINE_OCERZ=/path/ocerz   ocerz to use
 #   MACOS_ARM_WINE_RENDERER=vulkan|gl  sets WINE_D3D_CONFIG=renderer=... unless
-#                                      WINE_D3D_CONFIG is already set
-#                                      (vulkan = wined3d over MoltenVK -> Metal)
+#                                      WINE_D3D_CONFIG is already set. Default
+#                                      here: @MAW_DEFAULT_RENDERER@. Installs with MoltenVK
+#                                      default to vulkan (wined3d over MoltenVK ->
+#                                      Metal): under ocerz, wined3d's OpenGL
+#                                      renderer draws nothing (AArchX bug, see
+#                                      AGENTS.md)
 #   WINEPREFIX                         default @MAW_DEFAULT_WINEPREFIX@
 set -eu
 
@@ -54,8 +58,8 @@ export WINESERVER="$WINE_ROOT/bin/wineserver"
 export WINEPREFIX="${WINEPREFIX:-@MAW_DEFAULT_WINEPREFIX@}"
 # SDL in winedevice.exe would swallow SIGTERM and outlive wineserver.
 export SDL_NO_SIGNAL_HANDLERS=1
-if [ -n "${MACOS_ARM_WINE_RENDERER:-}" ] && [ -z "${WINE_D3D_CONFIG:-}" ]; then
-    export WINE_D3D_CONFIG="renderer=$MACOS_ARM_WINE_RENDERER"
+if [ -z "${WINE_D3D_CONFIG:-}" ]; then
+    export WINE_D3D_CONFIG="renderer=${MACOS_ARM_WINE_RENDERER:-@MAW_DEFAULT_RENDERER@}"
 fi
 
 exec "$ocerz" "$mode" -- "$target" "$@"

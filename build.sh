@@ -25,8 +25,10 @@ Usage: ./build.sh [options] [step...]
 Steps (default: all of them, in this order):
   prereqs         check the Mac, init submodules, brew-install build tools
   deps            build x86_64 freetype, gnutls (+gmp, nettle, libtasn1), MoltenVK into PREFIX/deps
-  aarchx-build    build ocerz (+ native-mode API databases; AArchX.app with --with-app)
-  wine-build      build Wine's arm64 tools, then Wine for x86_64 (i386+x86_64 PE)
+  aarchx-build    apply patches/AArchX, build ocerz (+ native-mode API databases;
+                  AArchX.app with --with-app)
+  wine-build      apply patches/wine, build Wine's arm64 tools, then Wine for x86_64
+                  (i386+x86_64 PE)
   aarchx-install  install ocerz into AARCHX_HOME (+ AArchX.app into ~/Applications with --with-app)
   wine-install    install Wine into PREFIX/wine
   integrate       install wine/winecfg/... launchers into PREFIX/bin, PATH line, smoke test
@@ -140,7 +142,8 @@ Wine runs under AArchX. The wine commands are on PATH in new terminals (this one
   wineboot -u                        # create the prefix (default $MAW_DEFAULT_WINEPREFIX)
   wine notepad
   wine /path/to/program.exe
-  MACOS_ARM_WINE_RENDERER=vulkan wine game.exe   # Direct3D via wined3d -> Vulkan -> MoltenVK -> Metal
+  wine game.exe                                  # Direct3D via wined3d -> Vulkan -> MoltenVK -> Metal (default)
+  MACOS_ARM_WINE_RENDERER=gl wine game.exe       # wined3d's OpenGL renderer (draws nothing under ocerz today)
   MACOS_ARM_WINE_MODE=native wine program.exe    # AArchX native mode (no Rosetta cache)
 EOF
         ;;

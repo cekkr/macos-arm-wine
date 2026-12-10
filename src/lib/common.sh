@@ -48,6 +48,72 @@ maw_stamp_done() {
 maw_stamp_set() { mkdir -p "$MAW_STAMP_DIR"; printf 'key=%s\n%s\n' "${2:-}" "$(date)" >"$MAW_STAMP_DIR/$1"; }
 maw_stamp_clear() { rm -f "$MAW_STAMP_DIR/$1"; }
 
+# Local fixes to a submodule are git patches in patches/<name>/*.patch,
+# applied in name order to the submodule's working tree before it is built;
+# nothing is committed inside external/*. A copy of each applied patch is kept
+# in build/patches-applied/<name>, so a patch removed or edited since the last
+# build is reversed first.
+maw_patch_files() {
+    local f
+    for f in "$MAW_ROOT/patches/$1"/*.patch; do
+        [ -f "$f" ] && printf '%s\n' "$f"
+    done
+    return 0
+}
+
+# A key for the patch set of <name>, for stamps: "none", or a hash of the
+# patches' names and contents.
+maw_patch_key() {
+    local files f
+    files=$(maw_patch_files "$1")
+    [ -n "$files" ] || { echo none; return 0; }
+    while IFS= read -r f; do
+        basename "$f"
+        cat "$f"
+    done <<<"$files" | shasum -a 256 | cut -c1-16
+}
+
+# maw_apply_patches <name> <source dir>
+maw_apply_patches() {
+    local name=$1 src=$2 rec="$MAW_BUILD_DIR/patches-applied/$1" files f stale=0
+    files=$(maw_patch_files "$name")
+    mkdir -p "$rec"
+
+    # Anything applied before that is not exactly in today's set: reverse every
+    # recorded patch, newest first, then apply the current set from scratch.
+    for f in "$rec"/*.patch; do
+        [ -f "$f" ] || continue
+        cmp -s "$f" "$MAW_ROOT/patches/$name/$(basename "$f")" || stale=1
+    done
+    if [ "$stale" = 1 ]; then
+        local old=("$rec"/*.patch) i
+        for ((i = ${#old[@]} - 1; i >= 0; i--)); do
+            f=${old[$i]}
+            [ -f "$f" ] || continue
+            if git -C "$src" apply -R --check "$f" 2>/dev/null; then
+                maw_info "reversing old patch $(basename "$f")"
+                git -C "$src" apply -R "$f" || maw_die "could not reverse $f in $src"
+            else
+                maw_warn "old patch $(basename "$f") is not applied in $src; dropping its record"
+            fi
+            rm -f "$f"
+        done
+    fi
+
+    [ -n "$files" ] || return 0
+    while IFS= read -r f; do
+        if git -C "$src" apply -R --check "$f" 2>/dev/null; then
+            maw_info "patch $(basename "$f"): already applied"
+        elif git -C "$src" apply --check "$f" 2>/dev/null; then
+            maw_info "patch $(basename "$f"): applying"
+            git -C "$src" apply "$f" || maw_die "could not apply $f to $src"
+        else
+            maw_die "patch $f does not apply to $src: refresh it for the current submodule commit (AGENTS.md, \"Patching the submodules\")"
+        fi
+        cp "$f" "$rec/"
+    done <<<"$files"
+}
+
 maw_brew_prefix() { brew --prefix "$@"; }
 
 # maw_brew_source <formula>: downloads (and checksum-verifies) the formula's

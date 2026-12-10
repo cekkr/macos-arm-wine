@@ -11,6 +11,8 @@ MAW_AARCHX_APP_ID=io.github.mont127.aarchx
 MAW_LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 step_aarchx_build() {
+    maw_log "Applying patches/AArchX to external/AArchX"
+    maw_apply_patches AArchX "$MAW_AARCHX_SRC"
     maw_log "Building AArchX (ocerz)"
     maw_run_logged aarchx-build make -C "$MAW_AARCHX_SRC" -j"$MAW_JOBS" ocerz
     maw_check_arch "$MAW_AARCHX_SRC/ocerz" arm64

@@ -1,0 +1,57 @@
+From: macos-arm-wine <noreply@invalid>
+Subject: [PATCH] wined3d: Recreate SPIR-V shader backend data after a device reset.
+
+wined3d_device_reset() with reset_state calls adapter_uninit_3d() and
+adapter_init_3d(). For Vulkan, adapter_vk_uninit_3d_cs() runs
+shader_destroy() on every shader of the device, which frees and NULLs
+shader->backend_data, but the shaders themselves survive the reset: the
+application's, and the FFP shaders cached in device->ffp_vertex_shaders
+and device->ffp_pixel_shaders. Nothing precompiles them again, so the
+first draw after the reset crashes in
+shader_spirv_resource_bindings_init() reading
+backend_data->descriptor_info (NULL + 0x18 on i386).
+
+The GL backend compiles on first use and is not affected. Do the same
+for SPIR-V: recreate the backend data when a bound shader has none.
+
+Symptom: d3d9 games that call Reset (GTA San Andreas does at start-up)
+crash with "Access violation reading location 0x00000018" in
+shader_spirv_resource_bindings_init+0xcb, under WINE_D3D_CONFIG
+renderer=vulkan. Still present in wine-12.0-rc1. Not yet reported
+upstream.
+---
+diff --git a/dlls/wined3d/shader_spirv.c b/dlls/wined3d/shader_spirv.c
+index 42f8307..7919267 100644
+--- a/dlls/wined3d/shader_spirv.c
++++ b/dlls/wined3d/shader_spirv.c
+@@ -718,6 +718,8 @@ static enum wined3d_data_type wined3d_data_type_from_vkd3d(enum vkd3d_shader_res
+     }
+ }
+ 
++static void shader_spirv_precompile(void *shader_priv, struct wined3d_shader *shader);
++
+ static bool shader_spirv_resource_bindings_init(struct shader_spirv_resource_bindings *bindings,
+         struct wined3d_shader_resource_bindings *wined3d_bindings,
+         const struct wined3d_state *state, uint32_t shader_mask)
+@@ -745,6 +747,21 @@ static bool shader_spirv_resource_bindings_init(struct shader_spirv_resource_bin
+         if (!(shader_mask & (1u << shader_type)) || !(shader = state->shader[shader_type]))
+             continue;
+ 
++        /* A device reset (adapter_vk_uninit_3d_cs()) destroys the backend data
++         * of every shader, but the shaders themselves survive: the application's
++         * and the cached FFP ones. Recreate the data on first use, as the GL
++         * backend does, instead of dereferencing NULL. */
++        if (!shader->backend_data && shader->function)
++        {
++            TRACE("Recreating backend data for shader %p.\n", shader);
++            shader_spirv_precompile(NULL, shader);
++        }
++        if (!shader->backend_data)
++        {
++            WARN("Shader %p has no backend data, skipping its bindings.\n", shader);
++            continue;
++        }
++
+         if (shader_type == WINED3D_SHADER_TYPE_COMPUTE)
+         {
+             descriptor_info = &((struct shader_spirv_compute_program_vk *)shader->backend_data)->descriptor_info;
